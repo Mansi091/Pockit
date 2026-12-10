@@ -136,6 +136,19 @@ export default function TabLayout() {
           tabBarIcon: icon('shield-checkmark', 'shield-checkmark-outline'),
         }}
       />
+      {/* Super Admin pages (website sidebar). Each page re-checks the role with the database. */}
+      <Tabs.Screen
+        name="admin-companies"
+        options={{ title: 'Companies', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('business', 'business-outline') }}
+      />
+      <Tabs.Screen
+        name="admin-users"
+        options={{ title: 'Users', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('people-circle', 'people-circle-outline') }}
+      />
+      <Tabs.Screen
+        name="admin-audit"
+        options={{ title: 'Audit logs', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('document-text', 'document-text-outline') }}
+      />
       <Tabs.Screen
         name="team"
         options={{

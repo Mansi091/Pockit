@@ -13,10 +13,18 @@ import { fullNameOf } from '@/auth/userName';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
-const ITEMS: Record<string, { label: string; icon: IconName; active: IconName; superAdminOnly?: boolean; companyAdminOnly?: boolean }> = {
-  admin: { label: 'Dashboard', icon: 'shield-checkmark-outline', active: 'shield-checkmark', superAdminOnly: true },
-  team: { label: 'Team', icon: 'briefcase-outline', active: 'briefcase', companyAdminOnly: true },
-  index: { label: 'Home', icon: 'home-outline', active: 'home' },
+const ITEMS: Record<
+  string,
+  { label: string; icon: IconName; active: IconName; superAdminOnly?: boolean; companyAdminOnly?: boolean; hideForSuperAdmin?: boolean }
+> = {
+  admin: { label: 'Dashboard', icon: 'grid-outline', active: 'grid', superAdminOnly: true },
+  'admin-companies': { label: 'Companies', icon: 'business-outline', active: 'business', superAdminOnly: true },
+  'admin-users': { label: 'Users', icon: 'people-circle-outline', active: 'people-circle', superAdminOnly: true },
+  'admin-audit': { label: 'Audit logs', icon: 'document-text-outline', active: 'document-text', superAdminOnly: true },
+  // The Super Admin manages every company from "Companies", so their own Team
+  // page and Home are left out of their sidebar.
+  team: { label: 'Team', icon: 'briefcase-outline', active: 'briefcase', companyAdminOnly: true, hideForSuperAdmin: true },
+  index: { label: 'Home', icon: 'home-outline', active: 'home', hideForSuperAdmin: true },
   contacts: { label: 'Contacts', icon: 'people-outline', active: 'people' },
   planner: { label: 'Planner', icon: 'calendar-outline', active: 'calendar' },
   categories: { label: 'Categories', icon: 'pricetags-outline', active: 'pricetags' },
@@ -102,6 +110,7 @@ export default function WebSidebar({ state, emitter, navigateToTab }: BottomTabB
           if (!item) return null; // the "new" (scan) placeholder tab
           if (item.superAdminOnly && !superAdmin) return null;
           if (item.companyAdminOnly && org?.role !== 'admin') return null;
+          if (item.hideForSuperAdmin && superAdmin) return null;
           const focused = state.index === index;
           return (
             <Pressable
