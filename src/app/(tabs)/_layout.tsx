@@ -143,11 +143,15 @@ export default function TabLayout() {
       />
       <Tabs.Screen
         name="admin-users"
-        options={{ title: 'Users', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('people-circle', 'people-circle-outline') }}
+        options={{ title: 'People & teams', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('git-network', 'git-network-outline') }}
       />
       <Tabs.Screen
         name="admin-audit"
         options={{ title: 'Audit logs', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('document-text', 'document-text-outline') }}
+      />
+      <Tabs.Screen
+        name="admin-reports"
+        options={{ title: 'Reports', headerShown: !isWide, href: superAdmin && isWide ? undefined : null, tabBarIcon: icon('bar-chart', 'bar-chart-outline') }}
       />
       <Tabs.Screen
         name="team"

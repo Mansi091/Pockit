@@ -19,8 +19,9 @@ const ITEMS: Record<
 > = {
   admin: { label: 'Dashboard', icon: 'grid-outline', active: 'grid', superAdminOnly: true },
   'admin-companies': { label: 'Companies', icon: 'business-outline', active: 'business', superAdminOnly: true },
-  'admin-users': { label: 'Users', icon: 'people-circle-outline', active: 'people-circle', superAdminOnly: true },
+  'admin-users': { label: 'People & teams', icon: 'git-network-outline', active: 'git-network', superAdminOnly: true },
   'admin-audit': { label: 'Audit logs', icon: 'document-text-outline', active: 'document-text', superAdminOnly: true },
+  'admin-reports': { label: 'Reports', icon: 'bar-chart-outline', active: 'bar-chart', superAdminOnly: true },
   // The Super Admin manages every company from "Companies", so their own Team
   // page and Home are left out of their sidebar.
   team: { label: 'Team', icon: 'briefcase-outline', active: 'briefcase', companyAdminOnly: true, hideForSuperAdmin: true },
