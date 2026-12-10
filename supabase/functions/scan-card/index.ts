@@ -21,15 +21,184 @@ const CORS = {
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const MAX_BASE64 = 6_000_000; // ≈4.5 MB image
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const AUTH_TIMEOUT_MS = 8_000;
+const MODEL_LIST_TIMEOUT_MS = 10_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 30_000;
+const GEMINI_TOTAL_TIMEOUT_MS = 105_000;
 const GEMINI_503_MAX_RETRIES = 2; // 3 attempts total
 const GEMINI_RETRY_BASE_MS = 300;
 const GEMINI_RETRY_MAX_MS = 1_000;
 const GEMINI_RETRY_JITTER_MS = 250;
+const GEMINI_429_RETRY_MAX_MS = 1_500;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
+async function recordOcrActivity(event: 'ocr_succeeded' | 'ocr_failed', userId: string) {
+  const url = Deno.env.get('SUPABASE_URL') ?? '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  if (!url || !serviceKey) return;
+  try {
+    const response = await fetch(`${url}/rest/v1/rpc/record_platform_activity`, {
+      method: 'POST',
+      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(1_200),
+      body: JSON.stringify({ p_event: event, p_source: 'scan-card', p_actor_id: userId }),
+    });
+    if (!response.ok) console.error('scan-card activity logging failed', { stage: 'activity_log', status: response.status });
+    await response.body?.cancel().catch(() => {});
+  } catch {
+    console.error('scan-card activity logging failed', { stage: 'activity_log', status: 'network' });
+  }
+}
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs: number,
+  fetcher: typeof fetch = fetch,
+): Promise<Response> {
+  const controller = new AbortController();
+  let rejectTimeout: (reason: unknown) => void = () => {};
+  const timeout = new Promise<never>((_resolve, reject) => {
+    rejectTimeout = reject;
+  });
+  const timer = setTimeout(() => {
+    rejectTimeout(new DOMException('Request timed out.', 'TimeoutError'));
+    controller.abort();
+  }, timeoutMs);
+  try {
+    const response = await Promise.race([
+      fetcher(input, { ...init, signal: controller.signal }),
+      timeout,
+    ]);
+    const body = response.body
+      ? await Promise.race([response.arrayBuffer(), timeout])
+      : null;
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function geminiRequestTimeoutMs(deadline: number, now = Date.now()): number {
+  return Math.min(GEMINI_REQUEST_TIMEOUT_MS, Math.max(0, deadline - now));
+}
+
+export function normalizeBase64Image(image: string, mimeType: string): string | null {
+  const dataUrl = /^data:(image\/(?:jpeg|png|webp));base64,(.*)$/is.exec(image);
+  const base64 = dataUrl ? dataUrl[2]! : image;
+  if (dataUrl && dataUrl[1]!.toLowerCase() !== mimeType) return null;
+  if (!base64 || base64.length > MAX_BASE64 || base64.length % 4 !== 0
+    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) return null;
+  try {
+    const decoded = atob(base64);
+    if (btoa(decoded) !== base64) return null;
+  } catch {
+    return null;
+  }
+  return base64;
+}
+
+type GeminiContactResult = {
+  lines: string[];
+  personName: string;
+  companyName: string;
+  designation: string;
+  phones: { number: string; type: string; extension: string }[];
+  emails: string[];
+  website: string;
+  websites: string[];
+  addresses: {
+    label: string;
+    fullAddress: string;
+    city: string;
+    state: string;
+    country: string;
+    postalCode: string;
+  }[];
+};
+
+type ParsedGeminiContact =
+  | { kind: 'ok'; value: GeminiContactResult }
+  | { kind: 'empty' }
+  | { kind: 'invalid' };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isGeminiContactResult(value: unknown): value is GeminiContactResult {
+  if (!isRecord(value)
+    || !Array.isArray(value.lines) || !value.lines.every((item) => typeof item === 'string')
+    || typeof value.personName !== 'string' || typeof value.companyName !== 'string'
+    || typeof value.designation !== 'string' || typeof value.website !== 'string'
+    || !Array.isArray(value.emails) || !value.emails.every((item) => typeof item === 'string')
+    || !Array.isArray(value.websites) || !value.websites.every((item) => typeof item === 'string')
+    || !Array.isArray(value.phones) || !value.phones.every((phone) => isRecord(phone)
+      && typeof phone.number === 'string' && typeof phone.type === 'string' && typeof phone.extension === 'string')
+    || !Array.isArray(value.addresses) || !value.addresses.every((address) => isRecord(address)
+      && typeof address.label === 'string' && typeof address.fullAddress === 'string'
+      && typeof address.city === 'string' && typeof address.state === 'string'
+      && typeof address.country === 'string' && typeof address.postalCode === 'string')) return false;
+  return true;
+}
+
+function hasUsableGeminiContactData(value: GeminiContactResult): boolean {
+  return value.lines.some((line) => line.trim())
+    || [value.personName, value.companyName, value.designation, value.website]
+      .some((field) => field.trim())
+    || value.phones.some((phone) => phone.number.trim())
+    || value.emails.some((email) => email.trim())
+    || value.websites.some((website) => website.trim())
+    || value.addresses.some((address) => address.fullAddress.trim());
+}
+
+export function parseGeminiContactResponse(text: string): ParsedGeminiContact {
+  let emptyResult = false;
+  for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const char = text[i]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === '{') depth++;
+      else if (char === '}' && --depth === 0) {
+        try {
+          const parsed: unknown = JSON.parse(text.slice(start, i + 1));
+          if (!isGeminiContactResult(parsed)) break;
+          if (!hasUsableGeminiContactData(parsed)) {
+            emptyResult = true;
+            break;
+          }
+          return { kind: 'ok', value: parsed };
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+  return emptyResult ? { kind: 'empty' } : { kind: 'invalid' };
+}
+
 const MAX_MODELS = 3; // the newest model is often overloaded (503): fall back to up to 2 others
+// Google routes these deprecated model IDs to their replacements, so they are
+// not independent fallbacks when the replacement is overloaded or timing out.
+const REDIRECTED_MODEL_ALIASES = new Set([
+  'models/gemini-3.7-flash', // redirected to gemini-3.8-flash
+  'models/gemini-3.5-flash', // redirected to gemini-3.6-flash
+]);
 
 let cachedModels: string[] | null = null;
 
@@ -42,7 +211,7 @@ export function orderGeminiModels(models: { name: string; supportedGenerationMet
   return models
     .map((m) => {
       const hit = /^models\/gemini-(\d+(?:\.\d+)?)-flash(-lite)?$/.exec(m.name);
-      return hit && m.supportedGenerationMethods?.includes('generateContent')
+      return hit && !REDIRECTED_MODEL_ALIASES.has(m.name) && m.supportedGenerationMethods?.includes('generateContent')
         ? { name: m.name, version: Number(hit[1]), lite: !!hit[2] }
         : null;
     })
@@ -62,7 +231,9 @@ async function pickModels(key: string): Promise<string[]> {
   const pinned = pinnedRaw ? (pinnedRaw.startsWith('models/') ? pinnedRaw : `models/${pinnedRaw}`) : null;
   if (!cachedModels) {
     try {
-      const res = await fetch(`${API}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
+      const res = await fetchWithTimeout(`${API}/models?pageSize=1000`, {
+        headers: { 'x-goog-api-key': key },
+      }, MODEL_LIST_TIMEOUT_MS);
       if (!res.ok) throw new Error(`Could not list Gemini models (${res.status}). Check GEMINI_API_KEY.`);
       const { models = [] } = (await res.json()) as { models?: { name: string; supportedGenerationMethods?: string[] }[] };
       cachedModels = orderGeminiModels(models);
@@ -148,7 +319,30 @@ export interface GeminiRetryOptions {
   onRetry?: (response: Response, attempt: number, retryInMs: number) => void | Promise<void>;
 }
 
-/** Retry only temporary Gemini 503s, with a hard cap of 3 total requests. */
+/** Parse only a bounded retry hint. Never use provider text as a delay. */
+export async function geminiRetryDelayMs(response: Response): Promise<number | null> {
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const ms = Number.isFinite(seconds) && seconds >= 0
+      ? seconds * 1_000
+      : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(ms) && ms >= 0) return Math.min(Math.ceil(ms), 60_000);
+  }
+  try {
+    const body = await response.clone().json() as { error?: { details?: unknown[] } };
+    for (const detail of body?.error?.details ?? []) {
+      if (!isRecord(detail) || typeof detail.retryDelay !== 'string') continue;
+      const hit = /^(\d+(?:\.\d+)?)s$/.exec(detail.retryDelay);
+      if (hit) return Math.min(Math.ceil(Number(hit[1]) * 1_000), 60_000);
+    }
+  } catch {
+    // Ignore malformed bodies.
+  }
+  return null;
+}
+
+/** Retry temporary Gemini 503s, and 429s only when Google gives a short explicit retry hint. */
 export async function fetchGeminiWith503Retry(
   send: () => Promise<Response>,
   options: GeminiRetryOptions = {},
@@ -162,34 +356,42 @@ export async function fetchGeminiWith503Retry(
 
   for (let attempt = 1; ; attempt++) {
     const response = await send();
-    if (response.status !== 503 || attempt > maxRetries) return { response, attempts: attempt };
+    const is503 = response.status === 503;
+    const providerDelay = response.status === 429 ? await geminiRetryDelayMs(response) : null;
+    const retry429 = providerDelay !== null && providerDelay <= GEMINI_429_RETRY_MAX_MS;
+    if ((!is503 && !retry429) || attempt > maxRetries) return { response, attempts: attempt };
 
     const exponential = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
-    const retryInMs = exponential + Math.floor(Math.max(0, Math.min(0.999999, random())) * jitterMs);
+    const retryInMs = is503
+      ? exponential + Math.floor(Math.max(0, Math.min(0.999999, random())) * jitterMs)
+      : providerDelay!;
     await options.onRetry?.(response, attempt, retryInMs);
     await sleep(retryInMs);
   }
 }
 
-/** Log only known Gemini error fields, never the raw provider response body. */
+/** Log an allowlist of non-sensitive Gemini error metadata, never provider messages or payloads. */
 export async function geminiErrorDiagnostics(response: Response): Promise<Record<string, unknown>> {
   const contentType = response.headers.get('content-type')?.split(';')[0]?.slice(0, 80) ?? 'unknown';
   try {
-    const body = await response.clone().json() as { error?: { code?: unknown; status?: unknown; message?: unknown } };
+    const body = await response.clone().json() as {
+      error?: { code?: unknown; status?: unknown; details?: unknown[] };
+    };
     const error = body?.error;
     if (!error || typeof error !== 'object') return { contentType, body: 'omitted_unrecognized_error_shape' };
-    const message = (typeof error.message === 'string' ? error.message : '')
-      .replace(/AIza[\w-]{20,}/g, '[REDACTED_API_KEY]')
-      .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
-      .replace(/\b(?:\+?\d[\d\s().-]{6,}\d)\b/g, '[REDACTED_NUMBER]')
-      .replace(/[A-Za-z0-9+/]{80,}={0,2}/g, '[REDACTED_BASE64]')
-      .slice(0, 400);
+    const providerReasons = Array.isArray(error.details)
+      ? error.details.flatMap((detail) => {
+          if (!isRecord(detail) || typeof detail.reason !== 'string') return [];
+          return /^[A-Z0-9_]{1,64}$/.test(detail.reason) ? [detail.reason] : [];
+        }).slice(0, 4)
+      : [];
+    const retryDelayMs = await geminiRetryDelayMs(response);
     return {
       contentType,
       ...(typeof error.code === 'number' ? { code: error.code } : {}),
       ...(typeof error.status === 'string' && /^[A-Z_]{1,40}$/.test(error.status) ? { providerStatus: error.status } : {}),
-      ...(message ? { message } : {}),
+      ...(providerReasons.length ? { providerReasons } : {}),
+      ...(retryDelayMs !== null ? { retryDelayMs } : {}),
     };
   } catch {
     return { contentType, body: 'omitted_unparseable_error_body' };
@@ -216,12 +418,39 @@ Deno.serve(async (req) => {
   if (!/^Bearer\s+\S+/i.test(authHeader) || !appKey || !supabaseUrl) return json({ error: 'Please sign in to scan cards.' }, 401);
   let who: Response;
   try {
-    who = await fetch(`${supabaseUrl}/auth/v1/user`, { headers: { Authorization: authHeader, apikey: appKey } });
+    who = await fetchWithTimeout(`${supabaseUrl}/auth/v1/user`, {
+      headers: { Authorization: authHeader, apikey: appKey },
+    }, AUTH_TIMEOUT_MS);
   } catch {
     console.error('scan-card auth lookup failed', { stage: 'auth_network' });
     return json({ error: 'Could not verify your sign-in. Check your connection and try again.', code: 'auth_unavailable' }, 503);
   }
   if (!who.ok) return json({ error: 'Please sign in to scan cards.' }, 401);
+  let authUser: { id?: unknown };
+  try {
+    authUser = await who.json();
+  } catch {
+    return json({ error: 'Could not verify your sign-in. Check your connection and try again.', code: 'auth_unavailable' }, 503);
+  }
+  if (typeof authUser.id !== 'string') return json({ error: 'Please sign in to scan cards.' }, 401);
+
+  // Deny suspended accounts before reading the image or calling Gemini. This
+  // is backed by the same status check used by restrictive RLS policies.
+  try {
+    const active = await fetchWithTimeout(`${supabaseUrl}/rest/v1/rpc/is_platform_user_active`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, apikey: appKey, 'Content-Type': 'application/json' },
+      body: '{}',
+    }, AUTH_TIMEOUT_MS);
+    if (!active.ok) {
+      console.error('scan-card account status lookup failed', { stage: 'suspension_check', status: active.status });
+      return json({ error: 'Could not verify account access right now. Please retry shortly.', code: 'account_status_unavailable' }, 503);
+    }
+    if (await active.json() !== true) return json({ error: 'This account is suspended. Contact your Pockit administrator.', code: 'account_suspended' }, 403);
+  } catch {
+    console.error('scan-card account status lookup failed', { stage: 'suspension_check', status: 'network' });
+    return json({ error: 'Could not verify account access right now. Please retry shortly.', code: 'account_status_unavailable' }, 503);
+  }
 
   // 2. Validate input.
   const geminiKey = Deno.env.get('GEMINI_API_KEY');
@@ -232,11 +461,14 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: 'Invalid request.' }, 400);
   }
-  const image = typeof body.image === 'string' ? body.image : '';
+  const imageInput = typeof body.image === 'string' ? body.image : '';
   const mimeType = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase() : '';
-  if (!image || !/^[A-Za-z0-9+/=]+$/.test(image)) return json({ error: 'No image received.' }, 400);
-  if (image.length > MAX_BASE64) return json({ error: 'Image is too large.' }, 413);
   if (!ALLOWED_TYPES.includes(mimeType)) return json({ error: 'Please use a JPG, PNG or WebP image.' }, 415);
+  if (!imageInput) return json({ error: 'No image received.' }, 400);
+  if (imageInput.length > MAX_BASE64 + 64) return json({ error: 'Image is too large.' }, 413);
+  const image = normalizeBase64Image(imageInput, mimeType);
+  if (!image) return json({ error: 'The image is not valid Base64. Please choose the image again.' }, 400);
+  if (image.length > MAX_BASE64) return json({ error: 'Image is too large.' }, 413);
 
   // 3. Select the model and submit only normalized image bytes + prompt.
   let models: string[];
@@ -244,6 +476,7 @@ Deno.serve(async (req) => {
     models = await pickModels(geminiKey);
   } catch {
     console.error('scan-card model selection failed', { stage: 'model_selection' });
+    await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card-reading service is unavailable. Please try again later.', code: 'model_unavailable' }, 502);
   }
   const requestBody = JSON.stringify({
@@ -256,15 +489,20 @@ Deno.serve(async (req) => {
   let res: Response | null = null;
   let model = models[0]!;
   let attempts = 0;
+  const geminiDeadline = Date.now() + GEMINI_TOTAL_TIMEOUT_MS;
   for (const [i, candidate] of models.entries()) {
     model = candidate;
     try {
       const result = await fetchGeminiWith503Retry(
-        () => fetch(`${API}/${candidate}:generateContent`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-          body: requestBody,
-        }),
+        () => {
+          const timeoutMs = geminiRequestTimeoutMs(geminiDeadline);
+          if (!timeoutMs) throw new Error('Gemini request budget exhausted.');
+          return fetchWithTimeout(`${API}/${candidate}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
+            body: requestBody,
+          }, timeoutMs);
+        },
         {
           maxRetries: 1, // 2 tries per model; other models are the better retry
           onRetry: async (retryResponse, attempt, retryInMs) => {
@@ -277,8 +515,28 @@ Deno.serve(async (req) => {
       );
       res = result.response;
       attempts = result.attempts;
-    } catch {
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      if (Date.now() >= geminiDeadline) {
+        console.warn('scan-card Gemini total request budget exhausted', { stage: 'gemini_budget' });
+        await recordOcrActivity('ocr_failed', authUser.id);
+        return geminiUnavailableResponse();
+      }
+      if (timedOut && i < models.length - 1) {
+        console.warn('scan-card Gemini request timed out; trying next model', {
+          stage: 'gemini_timeout', model: candidate, attempt: attempts + 1, next: models[i + 1],
+        });
+        continue;
+      }
+      if (timedOut) {
+        console.warn('scan-card Gemini request timed out', {
+          stage: 'gemini_timeout', model: candidate, attempt: attempts + 1,
+        });
+        await recordOcrActivity('ocr_failed', authUser.id);
+        return geminiUnavailableResponse();
+      }
       console.error('scan-card Gemini request failed', { stage: 'gemini_network', model: candidate, attempt: attempts + 1 });
+      await recordOcrActivity('ocr_failed', authUser.id);
       return json({ error: 'Could not reach the card-reading service. Check your connection and try again.', code: 'gemini_network' }, 502);
     }
     const handOver = (res.status === 503 || res.status === 404) && i < models.length - 1;
@@ -295,11 +553,21 @@ Deno.serve(async (req) => {
       stage: 'gemini_http', model, status: res.status, attempts, providerError,
     });
     if (res.status === 429) {
-      return json({ error: 'Too many scans right now. Please wait a minute and try again.', code: 'rate_limited' }, 429);
+      await recordOcrActivity('ocr_failed', authUser.id);
+      const retryDelayMs = await geminiRetryDelayMs(res);
+      const headers = retryDelayMs !== null
+        ? { ...CORS, 'Content-Type': 'application/json', 'Retry-After': String(Math.ceil(retryDelayMs / 1_000)) }
+        : { ...CORS, 'Content-Type': 'application/json' };
+      return new Response(JSON.stringify({
+        error: 'The card-reading service is limiting requests right now. Please wait briefly and try again. If this keeps happening, the Gemini API quota or billing for the configured key may need attention.',
+        code: 'gemini_rate_limited',
+      }), { status: 429, headers });
     }
     if (res.status === 503) {
+      await recordOcrActivity('ocr_failed', authUser.id);
       return geminiUnavailableResponse();
     }
+    await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card could not be read. Please try again.', code: 'gemini_http' }, 502);
   }
 
@@ -308,16 +576,25 @@ Deno.serve(async (req) => {
     out = await res.json();
   } catch {
     console.error('scan-card Gemini response was not JSON', { stage: 'gemini_response_json' });
+    await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card-reading service returned an invalid response. Please try again.', code: 'gemini_response_json' }, 502);
   }
-  const responseText = out?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-  let r: Record<string, unknown>;
-  try {
-    r = JSON.parse(responseText || '{}') as Record<string, unknown>;
-  } catch {
+  const parts = out?.candidates?.[0]?.content?.parts;
+  const responseText = Array.isArray(parts)
+    ? parts.map((part) => part && typeof part.text === 'string' ? part.text : '').join('')
+    : '';
+  const parsed = parseGeminiContactResponse(responseText);
+  if (parsed.kind === 'invalid') {
     console.error('scan-card Gemini structured response parse failed', { stage: 'structured_parse' });
+    await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card details could not be interpreted. Please retry or enter them manually.', code: 'structured_parse' }, 502);
   }
+  if (parsed.kind === 'empty') {
+    console.error('scan-card Gemini returned no usable card details', { stage: 'empty_extraction' });
+    await recordOcrActivity('ocr_failed', authUser.id);
+    return json({ error: 'No card details could be read. Please retry or enter them manually.', code: 'empty_extraction' }, 502);
+  }
+  const r = parsed.value;
 
   try {
     const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -347,6 +624,7 @@ Deno.serve(async (req) => {
     const websites = list(r.websites);
     if (!websites.length && str(r.website)) websites.push(str(r.website));
 
+    await recordOcrActivity('ocr_succeeded', authUser.id);
     return json({
       lines: list(r.lines),
       fields: {
@@ -363,6 +641,7 @@ Deno.serve(async (req) => {
     });
   } catch {
     console.error('scan-card structured contact extraction failed', { stage: 'contact_extraction' });
+    await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card details could not be extracted. Please retry or enter them manually.', code: 'contact_extraction' }, 502);
   }
 });

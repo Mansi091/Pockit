@@ -12,7 +12,7 @@ import { sheetStyles } from '@/components/Sheet';
 import { isBackupEnabled, setBackupEnabled } from '@/services/syncService';
 import { useAuth } from '@/auth/AuthProvider';
 import { fullNameOf } from '@/auth/userName';
-import { isSuperAdmin } from '@/services/superAdminService';
+import { canCreateOrganization } from '@/services/superAdminService';
 import {
   countSharedContacts,
   createInvite,
@@ -66,7 +66,7 @@ export default function CompanyScreen() {
 
   const load = useCallback(async () => {
     setOffline(null);
-    setCanCreateCompany(await isSuperAdmin());
+    setCanCreateCompany(await canCreateOrganization());
     setShareNew(await getShareNewContacts());
     setSharedCount(await countSharedContacts());
     setBackupOn(await isBackupEnabled());
@@ -121,7 +121,7 @@ export default function CompanyScreen() {
   const onJoinOrCreate = () =>
     run(mode, async () => {
       if (mode === 'create' && !canCreateCompany) {
-        throw new Error('Only a Pockit Super Admin can create a company. Ask your company manager for an invite code.');
+        throw new Error('Company creation is not enabled for this account. Ask your Pockit Super Admin.');
       }
       const next = mode === 'join' ? await joinOrganization(code, myName) : await createOrganization(orgName, myName);
       setOrg(next);

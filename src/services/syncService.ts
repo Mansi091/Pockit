@@ -45,6 +45,20 @@ export function useSyncStatus(): SyncStatus {
 
 const pendingCount = () => countPending(SYNC_TABLES);
 
+async function recordSyncActivity(event: 'sync_succeeded' | 'sync_failed', userId: string) {
+  // These fixed event values contain no contact or note content. Analytics are
+  // best-effort so an unavailable audit/metrics RPC never blocks synchronization.
+  try {
+    await supabase?.rpc('record_platform_activity', {
+      p_event: event,
+      p_source: 'app_sync',
+      p_actor_id: userId,
+    });
+  } catch {
+    // Activity metrics are best effort.
+  }
+}
+
 export async function isBackupEnabled(): Promise<boolean> {
   // The web app shows the same data as the phone only through the cloud, so it is always on there.
   if (Platform.OS === 'web') return true;
@@ -135,8 +149,10 @@ async function runOnce(): Promise<void> {
     const now = new Date().toISOString();
     await setMeta(META.lastSyncedAt, now);
     setStatus({ state: 'idle', lastSyncedAt: now, pending: await pendingCount() });
+    await recordSyncActivity('sync_succeeded', userId);
     if (pulled || pushed) emitContactsChanged();
   } catch (e) {
+    await recordSyncActivity('sync_failed', userId);
     setStatus({
       state: 'error',
       error: e instanceof Error ? e.message : 'Sync failed',

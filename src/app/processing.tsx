@@ -120,7 +120,7 @@ export default function ProcessingScreen() {
         <View style={styles.center}>
           <ActivityIndicator size="large" color={colors.accent} />
           <Text style={styles.statusText}>
-            {image && back ? `Reading the ${step} side…` : 'Reading text on your phone…'}
+            {image && back ? `Reading the ${step} side…` : 'Reading text…'}
           </Text>
         </View>
       )}
