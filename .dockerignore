@@ -1,0 +1,15 @@
+# Keep the Docker build small and never copy secrets into an image.
+node_modules
+dist
+.expo
+.git
+.claude
+android
+ios
+.env
+.env.*
+!.env.example
+supabase/.temp
+supabase/.branches
+deploy/backups
+*.log

@@ -9,6 +9,7 @@ import CustomButton from '@/components/CustomButton';
 import EmptyState from '@/components/EmptyState';
 import Avatar from '@/components/Avatar';
 import EventModeBanner from '@/components/EventModeBanner';
+import JoinCompanyCard from '@/components/JoinCompanyCard';
 import { useAuth } from '@/auth/AuthProvider';
 import { firstNameOf } from '@/auth/userName';
 import { useWebLayout } from '@/web/hooks/useWebLayout';
@@ -132,7 +133,10 @@ export default function HomeScreen() {
     </Pressable>
   );
 
-  const companyCta = (
+  // Not in a company → the join box right here; in a company → the company card.
+  const companyCta = !organization ? (
+    <JoinCompanyCard />
+  ) : (
     <Pressable
       onPress={() => router.push('/company')}
       accessibilityRole="button"

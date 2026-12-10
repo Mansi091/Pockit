@@ -1,0 +1,44 @@
+# Pockit — website + HTTPS proxy.
+# Supabase runs separately from its own official Docker folder (see
+# docs/SELF_HOSTING.md); its API gateway (Kong) listens on the host's port 8000.
+#
+# Run from this folder:   cp .env.example .env   (fill it in)
+#                         docker compose up -d --build
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web/Dockerfile
+      args:
+        EXPO_PUBLIC_SUPABASE_URL: https://${API_DOMAIN}
+        EXPO_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+    image: pockit-web:latest
+    restart: unless-stopped
+    expose:
+      - "80"
+
+  proxy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      POCKIT_DOMAIN: ${POCKIT_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    extra_hosts:
+      # lets Caddy reach Supabase's gateway on the host (port 8000)
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

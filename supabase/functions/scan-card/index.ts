@@ -9,6 +9,10 @@
 //   • The Gemini key is read from the function's secrets (GEMINI_API_KEY). It never
 //     reaches the browser. Optional secret GEMINI_MODEL pins a model; otherwise the
 //     newest stable "gemini-<version>-flash" model your key can use is picked.
+//   • Only Pockit's own websites may call it from a browser (secret ALLOWED_ORIGINS,
+//     comma-separated; default: the Vercel site and localhost:8081).
+//   • Each user may read at most SCAN_DAILY_LIMIT cards per day (default 100;
+//     needs migration 0012). Suspended accounts are refused (migration 0010).
 //
 // Deploy: Supabase Dashboard → Edge Functions → Deploy a new function → Via editor,
 // name it `scan-card`, paste this file, Deploy. Then Edge Functions → Secrets → GEMINI_API_KEY.
@@ -34,14 +38,88 @@ const GEMINI_429_RETRY_MAX_MS = 1_500;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
+// ── Which websites may call this function ──────────────────────────────
+// Browsers send an Origin header; only Pockit's own sites are allowed.
+// Override with the secret ALLOWED_ORIGINS (comma-separated) when the site
+// moves, e.g. to your own server. Calls without an Origin (not a browser)
+// still need a valid Pockit sign-in like every other call.
+const DEFAULT_ALLOWED_ORIGINS = ['https://pockit-theta.vercel.app', 'http://localhost:8081'];
+
+export function allowedOrigins(raw: string | undefined): string[] {
+  const list = (raw ?? '').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+  return list.length ? list : DEFAULT_ALLOWED_ORIGINS;
+}
+
+/** null = no Origin (not a browser); false = a website that is not allowed. */
+export function checkOrigin(origin: string | null, allowed: string[]): string | null | false {
+  if (!origin) return null;
+  return allowed.includes(origin.replace(/\/+$/, '')) ? origin : false;
+}
+
+// ── Daily scan limit (migration 0012) ──────────────────────────────────
+export function dailyScanLimit(raw: string | undefined): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 1000 ? n : 100;
+}
+
+/**
+ * Counts one scan for the signed-in user. 'limited' only when the database
+ * says today's limit is used up. If the counter itself can't be reached
+ * (e.g. 0012 not installed yet), scanning is NOT blocked — it is logged.
+ */
+export async function consumeScanQuota(
+  supabaseUrl: string, authHeader: string, appKey: string, limit: number, fetcher: typeof fetch = fetch,
+): Promise<'ok' | 'limited' | 'unavailable'> {
+  try {
+    const res = await fetcher(`${supabaseUrl}/rest/v1/rpc/consume_scan_quota`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, apikey: appKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_daily_limit: limit }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return 'unavailable';
+    }
+    return (await res.json()) === false ? 'limited' : 'ok';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/**
+ * The server's own admin key, for either Supabase key system: legacy JWT
+ * service-role key, or a new secret key (SUPABASE_SECRET_KEY on self-hosted,
+ * SUPABASE_SECRET_KEYS JSON on Supabase Cloud).
+ */
+export function resolveServerKey(get: (name: string) => string | undefined): string {
+  const legacy = get('SUPABASE_SERVICE_ROLE_KEY');
+  if (legacy) return legacy;
+  const single = get('SUPABASE_SECRET_KEY');
+  if (single) return single;
+  try {
+    const all = JSON.parse(get('SUPABASE_SECRET_KEYS') ?? '{}') as Record<string, unknown>;
+    const key = all.default ?? Object.values(all)[0];
+    if (typeof key === 'string') return key;
+  } catch {
+    // not set / not JSON
+  }
+  return '';
+}
+
+/** New secret keys (sb_secret_…) go in the apikey header only; legacy JWT keys also as Bearer. */
+export function serverKeyHeaders(key: string): Record<string, string> {
+  return key.startsWith('sb_') ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
 async function recordOcrActivity(event: 'ocr_succeeded' | 'ocr_failed', userId: string) {
   const url = Deno.env.get('SUPABASE_URL') ?? '';
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const serviceKey = resolveServerKey((name) => Deno.env.get(name));
   if (!url || !serviceKey) return;
   try {
     const response = await fetch(`${url}/rest/v1/rpc/record_platform_activity`, {
       method: 'POST',
-      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
+      headers: { ...serverKeyHeaders(serviceKey), 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(1_200),
       body: JSON.stringify({ p_event: event, p_source: 'scan-card', p_actor_id: userId }),
     });
@@ -405,7 +483,7 @@ export function geminiUnavailableResponse(): Response {
   }, 503);
 }
 
-Deno.serve(async (req) => {
+async function handleScan(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
 
@@ -469,6 +547,17 @@ Deno.serve(async (req) => {
   const image = normalizeBase64Image(imageInput, mimeType);
   if (!image) return json({ error: 'The image is not valid Base64. Please choose the image again.' }, 400);
   if (image.length > MAX_BASE64) return json({ error: 'Image is too large.' }, 413);
+
+  // Daily limit per user, counted only for valid requests, before Gemini is paid.
+  const limit = dailyScanLimit(Deno.env.get('SCAN_DAILY_LIMIT'));
+  const quota = await consumeScanQuota(supabaseUrl, authHeader, appKey, limit);
+  if (quota === 'limited') {
+    return json({
+      error: `You've reached today's limit of ${limit} card scans on the website. It resets at midnight. You can still add contacts manually.`,
+      code: 'daily_limit',
+    }, 429);
+  }
+  if (quota === 'unavailable') console.warn('scan-card daily limit check unavailable', { stage: 'scan_quota' });
 
   // 3. Select the model and submit only normalized image bytes + prompt.
   let models: string[];
@@ -644,4 +733,23 @@ Deno.serve(async (req) => {
     await recordOcrActivity('ocr_failed', authUser.id);
     return json({ error: 'The card details could not be extracted. Please retry or enter them manually.', code: 'contact_extraction' }, 502);
   }
-});
+}
+
+/** Only Pockit's own websites get a browser-readable answer; other sites are refused. */
+export async function withAllowedOrigin(req: Request, handler: (req: Request) => Promise<Response>, allowed: string[]): Promise<Response> {
+  const origin = checkOrigin(req.headers.get('Origin'), allowed);
+  if (origin === false) {
+    return new Response(JSON.stringify({ error: 'This website is not allowed to use Pockit card reading.', code: 'origin_not_allowed' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json', Vary: 'Origin' },
+    });
+  }
+  const res = await handler(req);
+  const headers = new Headers(res.headers);
+  headers.delete('Access-Control-Allow-Origin');
+  if (origin) headers.set('Access-Control-Allow-Origin', origin);
+  headers.set('Vary', 'Origin');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+Deno.serve((req) => withAllowedOrigin(req, handleScan, allowedOrigins(Deno.env.get('ALLOWED_ORIGINS'))));

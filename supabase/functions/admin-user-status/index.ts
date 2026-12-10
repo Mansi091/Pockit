@@ -13,10 +13,35 @@ const REASONS = new Set([
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
-async function postRpc<T>(url: string, key: string, bearer: string, name: string, body: unknown): Promise<{ ok: boolean; status: number; data: T | null }> {
+/**
+ * The server's own admin key. Works with both Supabase key systems:
+ *  • legacy JWT service-role key (SUPABASE_SERVICE_ROLE_KEY), or
+ *  • new secret key (SUPABASE_SECRET_KEY on self-hosted, SUPABASE_SECRET_KEYS JSON on Supabase Cloud).
+ */
+export function resolveServerKey(get: (name: string) => string | undefined): string {
+  const legacy = get('SUPABASE_SERVICE_ROLE_KEY');
+  if (legacy) return legacy;
+  const single = get('SUPABASE_SECRET_KEY');
+  if (single) return single;
+  try {
+    const all = JSON.parse(get('SUPABASE_SECRET_KEYS') ?? '{}') as Record<string, unknown>;
+    const key = all.default ?? Object.values(all)[0];
+    if (typeof key === 'string') return key;
+  } catch {
+    // not set / not JSON
+  }
+  return '';
+}
+
+/** New secret keys (sb_secret_…) go in the apikey header only; legacy JWT keys also as Bearer. */
+export function serverKeyHeaders(key: string): Record<string, string> {
+  return key.startsWith('sb_') ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
+async function postRpc<T>(url: string, headers: Record<string, string>, name: string, body: unknown): Promise<{ ok: boolean; status: number; data: T | null }> {
   const response = await fetch(`${url}/rest/v1/rpc/${name}`, {
     method: 'POST',
-    headers: { apikey: key, Authorization: bearer, 'Content-Type': 'application/json' },
+    headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   });
@@ -34,7 +59,7 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
 
   const url = Deno.env.get('SUPABASE_URL') ?? '';
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const serviceKey = resolveServerKey((name) => Deno.env.get(name));
   const anonKey = req.headers.get('apikey') ?? '';
   const bearer = req.headers.get('Authorization') ?? '';
   if (!url || !serviceKey) return json({ error: 'Account administration is not configured.' }, 503);
@@ -64,7 +89,7 @@ Deno.serve(async (req) => {
 
   let operation: { ok: boolean; status: number; data: unknown };
   try {
-    operation = await postRpc<unknown>(url, anonKey, bearer, 'request_user_status_change', {
+    operation = await postRpc<unknown>(url, { apikey: anonKey, Authorization: bearer }, 'request_user_status_change', {
       p_user_id: userId, p_suspend: suspend, p_reason_code: reasonCode,
     });
   } catch {
@@ -81,7 +106,7 @@ Deno.serve(async (req) => {
   try {
     const response = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
       method: 'PUT',
-      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
+      headers: { ...serverKeyHeaders(serviceKey), 'Content-Type': 'application/json' },
       body: JSON.stringify(authBanAttributes(suspend)),
       signal: AbortSignal.timeout(10_000),
     });
@@ -95,7 +120,7 @@ Deno.serve(async (req) => {
 
   let finalized: { ok: boolean; status: number };
   try {
-    const result = await postRpc<unknown>(url, serviceKey, `Bearer ${serviceKey}`, 'complete_user_status_change', {
+    const result = await postRpc<unknown>(url, serverKeyHeaders(serviceKey), 'complete_user_status_change', {
       p_user_id: userId, p_operation_id: operationId, p_success: authSucceeded,
       p_failure_code: authSucceeded ? null : `auth_http_${authStatus || 'network'}`,
     });

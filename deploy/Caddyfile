@@ -1,0 +1,18 @@
+# HTTPS for both addresses. Caddy gets and renews Let's Encrypt certificates
+# by itself; the two domain names must already point to this server, and
+# ports 80 + 443 must be open.
+{
+	email {$ACME_EMAIL}
+}
+
+# The website
+{$POCKIT_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:80
+}
+
+# Supabase (API, Auth, Storage, Edge Functions, Studio dashboard)
+{$API_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy host.docker.internal:8000
+}
