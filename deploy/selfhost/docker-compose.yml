@@ -1,0 +1,88 @@
+# Pockit self-hosted stack (NO Supabase): PostgreSQL 17 + Keycloak + Pockit API.
+# HTTPS and public routing are done by the server's EXISTING Caddy (see
+# Caddyfile.snippet). Nothing here is reachable from outside except through it:
+# Keycloak and the API listen on 127.0.0.1 only; PostgreSQL is not published.
+#
+#   cd deploy/selfhost
+#   cp .env.example .env && nano .env        # strong passwords, your domains
+#   docker compose up -d db                  # first start creates roles + databases
+#   docker compose run --rm migrate          # Pockit schema (compat layer + 0001…0012)
+#   docker compose up -d                     # Keycloak + API
+#
+# Project root must be two folders up (the build uses ../../).
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in .env}
+      POCKIT_OWNER_PASSWORD: ${POCKIT_OWNER_PASSWORD:?set in .env}
+      POCKIT_API_PASSWORD: ${POCKIT_API_PASSWORD:?set in .env}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # One-off: applies migrations as the Pockit OWNER role (never as pockit_api).
+  migrate:
+    build:
+      context: ../..
+      dockerfile: server/Dockerfile
+    image: pockit-api:latest
+    profiles: ["tools"]
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_OWNER_URL: postgres://pockit_owner:${POCKIT_OWNER_PASSWORD}@db:5432/pockit
+    command: ["node", "dist/migrate.js"]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    restart: unless-stopped
+    command: ["start"]
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: https://${AUTH_DOMAIN:?set in .env}
+      KC_HTTP_ENABLED: "true"           # plain HTTP inside; Caddy does HTTPS
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?set in .env}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: server/Dockerfile
+    image: pockit-api:latest
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgres://pockit_api:${POCKIT_API_PASSWORD}@db:5432/pockit
+      KEYCLOAK_ISSUER: https://${AUTH_DOMAIN}/realms/${KEYCLOAK_REALM:-pockit}
+      KEYCLOAK_CLIENT_IDS: ${KEYCLOAK_CLIENT_IDS:-pockit-app}
+      ALLOWED_ORIGINS: https://${WEB_DOMAIN:?set in .env}
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      # Card photos live on the server's disk (used by the images module, next phase).
+      - ${UPLOADS_DIR:-/var/lib/pockit/uploads}:/var/lib/pockit/uploads
+
+volumes:
+  pg_data:

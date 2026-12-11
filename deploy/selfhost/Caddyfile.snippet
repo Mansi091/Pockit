@@ -1,0 +1,41 @@
+# Add to the server's EXISTING Caddyfile (usually /etc/caddy/Caddyfile),
+# replace the domains, then:  sudo systemctl reload caddy
+# Caddy already handles HTTPS certificates.
+
+# Pockit API (Fastify)
+api.pockit.yourcompany.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:4000
+}
+
+# Keycloak (sign-in). The admin console is under /admin — restrict it to the
+# office network if possible, e.g.:
+#   @admin path /admin*
+#   handle @admin { @office remote_ip 10.0.0.0/8 192.168.0.0/16
+#                   handle @office { reverse_proxy 127.0.0.1:8080 }
+#                   respond 403 }
+auth.pockit.yourcompany.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}
+
+# Pockit website (static files from `npx expo export --platform web`, copied to
+# /var/www/pockit). The two Cross-Origin headers are REQUIRED or the website's
+# in-browser database will not start.
+pockit.yourcompany.com {
+	root * /var/www/pockit
+	encode zstd gzip
+	header {
+		Cross-Origin-Embedder-Policy "credentialless"
+		Cross-Origin-Opener-Policy "same-origin"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+	}
+	@static path /_expo/*
+	header @static Cache-Control "public, max-age=31536000, immutable"
+	try_files {path} /index.html
+	file_server
+}

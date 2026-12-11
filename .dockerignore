@@ -1,6 +1,6 @@
-# Keep the Docker build small and never copy secrets into an image.
-node_modules
-dist
+# Keep Docker builds small and never copy secrets into an image.
+**/node_modules
+**/dist
 .expo
 .git
 .claude
@@ -9,6 +9,8 @@ ios
 .env
 .env.*
 !.env.example
+**/.env
+deploy/selfhost/.env
 supabase/.temp
 supabase/.branches
 deploy/backups
