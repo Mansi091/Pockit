@@ -49,6 +49,8 @@ describe('Pockit API (real database)', { skip: !OWNER || !API ? 'set TEST_OWNER_
       KEYCLOAK_CLIENT_IDS: CLIENT,
       KEYCLOAK_JWKS_JSON: JSON.stringify({ keys: [jwk] }),
       ALLOWED_ORIGINS: 'https://pockit.example.com',
+      UPLOADS_DIR: 'unused-in-these-tests',
+      FILES_SIGNING_SECRET: 'test-secret-test-secret-test-secret-42',
     });
     db = createDb(config.databaseUrl);
     app = await buildApp(config, db);

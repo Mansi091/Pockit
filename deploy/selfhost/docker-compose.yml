@@ -78,10 +78,20 @@ services:
       KEYCLOAK_ISSUER: https://${AUTH_DOMAIN}/realms/${KEYCLOAK_REALM:-pockit}
       KEYCLOAK_CLIENT_IDS: ${KEYCLOAK_CLIENT_IDS:-pockit-app}
       ALLOWED_ORIGINS: https://${WEB_DOMAIN:?set in .env}
+      UPLOADS_DIR: /var/lib/pockit/uploads
+      FILES_SIGNING_SECRET: ${FILES_SIGNING_SECRET:?set in .env (openssl rand -base64 48)}
+      PUBLIC_API_URL: https://${API_DOMAIN:?set in .env}
+      # Card reading (website) — the key stays on the server.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      SCAN_DAILY_LIMIT: ${SCAN_DAILY_LIMIT:-100}
+      # Keycloak service account for suspending users (manage-users only).
+      KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-}
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-}
     ports:
       - "127.0.0.1:4000:4000"
     volumes:
-      # Card photos live on the server's disk (used by the images module, next phase).
+      # Card photos live on the server's disk.
       - ${UPLOADS_DIR:-/var/lib/pockit/uploads}:/var/lib/pockit/uploads
 
 volumes:

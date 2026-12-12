@@ -21,6 +21,26 @@ const Env = z.object({
 
   /** Websites allowed to call the API from a browser. Comma-separated. */
   ALLOWED_ORIGINS: z.string().default('http://localhost:8081'),
+
+  /** Card photos on the server's disk (outside any web root). */
+  UPLOADS_DIR: z.string().min(1).default('/var/lib/pockit/uploads'),
+  /** Secret for short-lived photo links (like Supabase signed URLs). 32+ random characters. */
+  FILES_SIGNING_SECRET: z.string().min(32, 'FILES_SIGNING_SECRET must be at least 32 characters'),
+  /** Public address of this API, used to build photo links, e.g. https://api.pockit.yourcompany.com */
+  PUBLIC_API_URL: z.string().url().optional(),
+
+  /** Card reading (website). Server-side only, never sent to the app. Empty = scanning answers "not configured". */
+  GEMINI_API_KEY: z.string().optional(),
+  /** Optional: pin a Gemini model, e.g. gemini-3.8-flash (the automatic list stays as fallback). */
+  GEMINI_MODEL: z.string().optional(),
+  /** Google's API address; only changed in tests. */
+  GEMINI_API_BASE: z.string().url().default('https://generativelanguage.googleapis.com/v1beta'),
+  /** Card scans per user per day (1–1000). */
+  SCAN_DAILY_LIMIT: z.coerce.number().int().min(1).max(1000).default(100),
+
+  /** Keycloak service account allowed to disable users (realm-management: manage-users). For suspension. */
+  KEYCLOAK_ADMIN_CLIENT_ID: z.string().optional(),
+  KEYCLOAK_ADMIN_CLIENT_SECRET: z.string().optional(),
 });
 
 export type Config = {
@@ -32,6 +52,15 @@ export type Config = {
   keycloakClientIds: string[];
   keycloakJwksJson?: string;
   allowedOrigins: string[];
+  uploadsDir: string;
+  filesSigningSecret: string;
+  publicApiUrl?: string;
+  geminiApiKey?: string;
+  geminiModel?: string;
+  geminiApiBase: string;
+  scanDailyLimit: number;
+  keycloakAdminClientId?: string;
+  keycloakAdminClientSecret?: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -51,5 +80,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     keycloakClientIds: list(e.KEYCLOAK_CLIENT_IDS),
     keycloakJwksJson: e.KEYCLOAK_JWKS_JSON,
     allowedOrigins: list(e.ALLOWED_ORIGINS),
+    uploadsDir: e.UPLOADS_DIR,
+    filesSigningSecret: e.FILES_SIGNING_SECRET,
+    publicApiUrl: e.PUBLIC_API_URL?.replace(/\/+$/, ''),
+    geminiApiKey: e.GEMINI_API_KEY || undefined,
+    geminiModel: e.GEMINI_MODEL || undefined,
+    geminiApiBase: e.GEMINI_API_BASE.replace(/\/+$/, ''),
+    scanDailyLimit: e.SCAN_DAILY_LIMIT,
+    keycloakAdminClientId: e.KEYCLOAK_ADMIN_CLIENT_ID || undefined,
+    keycloakAdminClientSecret: e.KEYCLOAK_ADMIN_CLIENT_SECRET || undefined,
   };
 }

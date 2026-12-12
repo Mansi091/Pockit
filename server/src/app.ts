@@ -4,6 +4,11 @@ import type { Db } from './db.js';
 import { createAuth } from './auth.js';
 import { syncRoutes } from './routes/sync.js';
 import { meRoutes } from './routes/me.js';
+import { imageRoutes } from './routes/images.js';
+import { rpcRoutes } from './routes/rpc.js';
+import { teamRoutes } from './routes/team.js';
+import { scanRoutes } from './routes/scan.js';
+import { adminUserRoutes } from './routes/adminUsers.js';
 
 /** Builds the API (no listening) — used by index.ts and by the tests. */
 export async function buildApp(config: Config, db: Db): Promise<FastifyInstance> {
@@ -42,6 +47,11 @@ export async function buildApp(config: Config, db: Db): Promise<FastifyInstance>
 
   await meRoutes(app, db, auth.requireUser as never);
   await syncRoutes(app, db, auth.requireUser as never);
+  await imageRoutes(app, db, config, auth.requireUser as never);
+  rpcRoutes(app, db, auth.requireUser as never);
+  teamRoutes(app, db, config, auth.requireUser as never, auth.forget);
+  scanRoutes(app, db, config, auth.requireUser as never);
+  adminUserRoutes(app, db, config, auth.requireUser as never);
 
   return app;
 }

@@ -121,5 +121,10 @@ export function createAuth(config: Config, db: Db) {
     }
   }
 
-  return { verify, resolveUser, requireUser };
+  /** After account deletion: the next sign-in with this Keycloak login starts a fresh account. */
+  function forget(sub: string) {
+    cache.delete(sub);
+  }
+
+  return { verify, resolveUser, requireUser, forget };
 }
