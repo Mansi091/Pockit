@@ -16,6 +16,7 @@ export const env = {
   supabaseUrl: clean(process.env.EXPO_PUBLIC_SUPABASE_URL).replace(/\/+$/, ''),
   supabaseAnonKey: clean(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY),
   googleWebClientId: clean(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID),
+  pockitApiUrl: clean(process.env.EXPO_PUBLIC_POCKIT_API_URL).replace(/\/+$/, ''),
 };
 
 /** True only when both values are present AND the URL is a real http(s) address. */
@@ -23,3 +24,4 @@ export const isSupabaseConfigured =
   !placeholder(env.supabaseUrl) && !placeholder(env.supabaseAnonKey) && isHttpUrl(env.supabaseUrl);
 
 export const isGoogleConfigured = !!env.googleWebClientId;
+export const isPockitApiConfigured = isHttpUrl(env.pockitApiUrl);

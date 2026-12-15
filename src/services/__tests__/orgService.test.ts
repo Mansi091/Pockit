@@ -2,7 +2,13 @@ jest.mock('@/lib/supabase', () => ({ requireSupabase: jest.fn() }));
 jest.mock('@/database/db', () => ({ getDb: jest.fn(), getCurrentUserId: jest.fn() }));
 jest.mock('@/services/syncService', () => ({ requestSync: jest.fn() }));
 
-import { normaliseInviteCode, validateDisplayName, validateInviteCode, validateOrgName } from '@/services/orgService';
+import {
+  normaliseInviteCode,
+  validateDisplayName,
+  validateInviteCode,
+  validateOrgName,
+  validateTeamName,
+} from '@/services/orgService';
 
 describe('company form validation', () => {
   it('accepts 8-character invite codes typed any way', () => {
@@ -17,5 +23,11 @@ describe('company form validation', () => {
     expect(validateOrgName('x'.repeat(81))).toMatch(/80/);
     expect(validateDisplayName('  ')).toMatch(/name/);
     expect(validateDisplayName('Mansi')).toBeNull();
+  });
+
+  it('checks team names before the team API is available', () => {
+    expect(validateTeamName(' ')).toMatch(/team name/);
+    expect(validateTeamName('Sales')).toBeNull();
+    expect(validateTeamName('x'.repeat(81))).toMatch(/80/);
   });
 });

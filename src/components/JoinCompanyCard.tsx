@@ -5,7 +5,14 @@ import { colors, radius, spacing } from '@/constants/theme';
 import CustomButton from '@/components/CustomButton';
 import { useAuth } from '@/auth/AuthProvider';
 import { fullNameOf } from '@/auth/userName';
-import { joinOrganization, normaliseInviteCode, validateInviteCode } from '@/services/orgService';
+import {
+  createTeamManagementApi,
+  joinOrganization,
+  normaliseInviteCode,
+  TeamApiError,
+  validateInviteCode,
+} from '@/services/orgService';
+import { isPockitApiConfigured } from '@/config/env';
 
 /**
  * "Join your company" — shown on Home to anyone who is not in a company.
@@ -30,6 +37,20 @@ export default function JoinCompanyCard() {
     setBusy(true);
     setError(null);
     try {
+      if (session?.access_token && isPockitApiConfigured) {
+        try {
+          const joined = await createTeamManagementApi(session.access_token).joinTeam(code, myName);
+          setCode('');
+          Alert.alert(
+            `You joined ${joined.team.name}`,
+            `Company: ${joined.company.name}. Your contacts remain private until you choose to share them.`,
+          );
+          return;
+        } catch (e) {
+          if (!(e instanceof TeamApiError) || (e.status !== null && e.status !== 404)) throw e;
+          // Existing company invite codes remain supported during migration.
+        }
+      }
       const org = await joinOrganization(code, myName);
       setCode('');
       Alert.alert(

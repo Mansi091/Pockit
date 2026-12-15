@@ -15,6 +15,7 @@ import { fullNameOf } from '@/auth/userName';
 import { canCreateOrganization } from '@/services/superAdminService';
 import {
   countSharedContacts,
+  createTeamManagementApi,
   createInvite,
   getActiveInvite,
   inviteMessage,
@@ -28,9 +29,15 @@ import {
   removeMember,
   setMemberRole,
   setShareNewContacts,
+  validateTeamName,
+  TeamApiError,
+  type CompanyTeam,
+  type CompanyTeamMember,
+  type TeamInvite,
   type MemberStats,
   type MyOrganization,
 } from '@/services/orgService';
+import { isPockitApiConfigured } from '@/config/env';
 
 type Mode = 'join' | 'create';
 type MemberAction = 'makeAdmin' | 'makeMember' | 'remove';
@@ -55,6 +62,18 @@ export default function CompanyScreen() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [memberMenu, setMemberMenu] = useState<MemberStats | null>(null);
+  const [teams, setTeams] = useState<CompanyTeam[]>([]);
+  const [teamsError, setTeamsError] = useState<string | null>(null);
+  const [teamsLoading, setTeamsLoading] = useState(false);
+  const [teamName, setTeamName] = useState('');
+  const [renamingTeamId, setRenamingTeamId] = useState<string | null>(null);
+  const [renameTeamName, setRenameTeamName] = useState('');
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [teamMembers, setTeamMembers] = useState<CompanyTeamMember[]>([]);
+  const [teamMembersError, setTeamMembersError] = useState<string | null>(null);
+  const [assignMemberForTeam, setAssignMemberForTeam] = useState<string | null>(null);
+  const [teamInvite, setTeamInvite] = useState<TeamInvite | null>(null);
+  const [teamInviteError, setTeamInviteError] = useState<string | null>(null);
 
   // join / create form
   const [mode, setMode] = useState<Mode>('join');
@@ -93,6 +112,22 @@ export default function CompanyScreen() {
           setTeam([]);
           setTeamError(e instanceof Error ? e.message : 'Could not load the team.');
         });
+      if (session?.access_token) {
+        setTeamsLoading(true);
+        createTeamManagementApi(session.access_token).listTeams()
+          .then((next) => {
+            setTeams(next);
+            setTeamsError(null);
+            if (!selectedTeamId && next.length) setSelectedTeamId(next[0]!.id);
+          })
+          .catch((e) => {
+            setTeams([]);
+            setTeamsError(e instanceof Error ? e.message : 'Could not load teams.');
+          })
+          .finally(() => setTeamsLoading(false));
+      } else {
+        setTeamsError('Sign in again before managing teams.');
+      }
     } else {
       setTeam(null);
     }
@@ -123,6 +158,23 @@ export default function CompanyScreen() {
       if (mode === 'create' && !canCreateCompany) {
         throw new Error('Company creation is not enabled for this account. Ask your Pockit Super Admin.');
       }
+      if (mode === 'join' && session?.access_token && isPockitApiConfigured) {
+        try {
+          const joined = await createTeamManagementApi(session.access_token).joinTeam(code, myName);
+          setOrg(joined.company);
+          setCode('');
+          setOrgName('');
+          await load();
+          Alert.alert(
+            `You joined ${joined.company.name}`,
+            `Team: ${joined.team.name}. Your contacts are still private until you choose to share them.`,
+          );
+          return;
+        } catch (e) {
+          if (!(e instanceof TeamApiError) || (e.status !== null && e.status !== 404)) throw e;
+          // Existing company invites are allowed during migration, so fall through.
+        }
+      }
       const next = mode === 'join' ? await joinOrganization(code, myName) : await createOrganization(orgName, myName);
       setOrg(next);
       setCode('');
@@ -148,6 +200,105 @@ export default function CompanyScreen() {
       setInviteExpires(new Date(Date.now() + 14 * 86_400_000).toISOString());
       setCopied(false);
     });
+
+  const teamApi = () => {
+    if (!session?.access_token) throw new TeamApiError('Sign in again before managing teams.', 401);
+    return createTeamManagementApi(session.access_token);
+  };
+
+  const refreshTeams = async () => {
+    setTeamsLoading(true);
+    setTeamsError(null);
+    try {
+      const next = await teamApi().listTeams();
+      setTeams(next);
+      if (selectedTeamId && !next.some((team) => team.id === selectedTeamId)) setSelectedTeamId(next[0]?.id ?? null);
+      if (!selectedTeamId && next.length) setSelectedTeamId(next[0]!.id);
+    } catch (e) {
+      setTeamsError(e instanceof Error ? e.message : 'Could not load teams.');
+    } finally {
+      setTeamsLoading(false);
+    }
+  };
+
+  const onCreateTeam = () =>
+    run('team-create', async () => {
+      const problem = validateTeamName(teamName);
+      if (problem) throw new Error(problem);
+      const created = await teamApi().createTeam(teamName.trim());
+      setTeamName('');
+      await refreshTeams();
+      setSelectedTeamId(created.id);
+    });
+
+  const startRenameTeam = (team: CompanyTeam) => {
+    setRenamingTeamId(team.id);
+    setRenameTeamName(team.name);
+  };
+
+  const onRenameTeam = (teamId: string) =>
+    run('team-rename', async () => {
+      const problem = validateTeamName(renameTeamName);
+      if (problem) throw new Error(problem);
+      await teamApi().renameTeam(teamId, renameTeamName.trim());
+      setRenamingTeamId(null);
+      await refreshTeams();
+    });
+
+  const loadTeamMembers = async (teamId: string) => {
+    setTeamMembersError(null);
+    try {
+      setTeamMembers(await teamApi().listTeamMembers(teamId));
+    } catch (e) {
+      setTeamMembers([]);
+      setTeamMembersError(e instanceof Error ? e.message : 'Could not load team members.');
+    }
+  };
+
+  const selectTeam = (teamId: string) => {
+    setSelectedTeamId(teamId);
+    setTeamInvite(null);
+    setTeamInviteError(null);
+    void loadTeamMembers(teamId);
+    void teamApi().getActiveTeamInvite(teamId)
+      .then(setTeamInvite)
+      .catch((e) => setTeamInviteError(e instanceof Error ? e.message : 'Could not load the team invite.'));
+  };
+
+  const onCreateTeamInvite = (teamId: string) =>
+    run('team-invite', async () => {
+      setTeamInviteError(null);
+      setTeamInvite(await teamApi().createTeamInvite(teamId));
+    });
+
+  const onRevokeTeamInvite = (teamId: string, code: string) =>
+    run('team-invite-revoke', async () => {
+      await teamApi().revokeTeamInvite(teamId, code);
+      setTeamInvite(null);
+    });
+
+  const onAssignTeamMember = (teamId: string, userId: string) =>
+    run('team-member-add', async () => {
+      await teamApi().addTeamMember(teamId, userId);
+      await loadTeamMembers(teamId);
+    });
+
+  const onRemoveTeamMember = (teamId: string, member: CompanyTeamMember) =>
+    Alert.alert(
+      `Remove ${member.displayName} from this team?`,
+      'They will remain in the company and keep their account and business cards.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => run('team-member-remove', async () => {
+            await teamApi().removeTeamMember(teamId, member.userId);
+            await loadTeamMembers(teamId);
+          }),
+        },
+      ],
+    );
 
   const siteLink = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : undefined;
   const message = (c: string) => inviteMessage(org?.name ?? 'our company', c, siteLink);
@@ -389,6 +540,165 @@ export default function CompanyScreen() {
             )}
           </View>
 
+          <Text style={styles.sectionTitle}>Teams</Text>
+          <View style={[styles.card, { paddingVertical: spacing.md }]}>
+            <View style={styles.teamCreateRow}>
+              <TextInput
+                value={teamName}
+                onChangeText={setTeamName}
+                placeholder="New team name"
+                placeholderTextColor={colors.textSubtle}
+                maxLength={80}
+                style={[sheetStyles.input, { flex: 1 }]}
+                accessibilityLabel="New team name"
+              />
+              <CustomButton
+                title="Create"
+                icon="add"
+                onPress={onCreateTeam}
+                loading={busy === 'team-create'}
+                disabled={!teamName.trim() || busy === 'team-create'}
+                style={{ flex: 0, minWidth: 110 }}
+              />
+            </View>
+
+            {teamsLoading ? (
+              <ActivityIndicator color={colors.primary} style={{ margin: spacing.lg }} />
+            ) : teamsError ? (
+              <View style={{ paddingVertical: spacing.md, gap: spacing.sm }}>
+                <Text style={styles.rowSub}>{teamsError}</Text>
+                <CustomButton title="Try again" variant="outline" onPress={refreshTeams} />
+              </View>
+            ) : teams.length === 0 ? (
+              <Text style={styles.rowSub}>No teams yet. Create a team, then assign company members and generate its invite code.</Text>
+            ) : (
+              <View style={{ gap: spacing.sm }}>
+                {teams.map((team) => (
+                  <View key={team.id} style={[styles.teamRow, selectedTeamId === team.id && styles.teamRowSelected]}>
+                    <Pressable
+                      onPress={() => selectTeam(team.id)}
+                      style={{ flex: 1 }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: selectedTeamId === team.id }}
+                    >
+                      {renamingTeamId === team.id ? (
+                        <TextInput
+                          value={renameTeamName}
+                          onChangeText={setRenameTeamName}
+                          maxLength={80}
+                          style={sheetStyles.input}
+                          accessibilityLabel={`Rename ${team.name}`}
+                        />
+                      ) : (
+                        <View>
+                          <Text style={styles.rowTitle}>{team.name}</Text>
+                          <Text style={styles.rowSub}>{team.memberCount} member{team.memberCount === 1 ? '' : 's'}</Text>
+                        </View>
+                      )}
+                    </Pressable>
+                    {renamingTeamId === team.id ? (
+                      <CustomButton
+                        title="Save"
+                        icon="checkmark"
+                        onPress={() => onRenameTeam(team.id)}
+                        loading={busy === 'team-rename'}
+                        style={{ flex: 0, minWidth: 82 }}
+                      />
+                    ) : (
+                      <CustomButton
+                        title="Rename"
+                        icon="create-outline"
+                        variant="outline"
+                        onPress={() => startRenameTeam(team)}
+                        style={{ flex: 0, minWidth: 92 }}
+                      />
+                    )}
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
+          {selectedTeamId && (
+            <>
+              <Text style={styles.sectionTitle}>Selected team</Text>
+              <View style={[styles.card, { paddingVertical: spacing.sm }]}>
+                <View style={styles.teamInviteRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>
+                      {teams.find((team) => team.id === selectedTeamId)?.name ?? 'Team'}
+                    </Text>
+                    {teamInviteError ? (
+                      <Text style={[styles.rowSub, { color: colors.danger }]}>{teamInviteError}</Text>
+                    ) : teamInvite ? (
+                      <>
+                        <Text style={styles.codeSmall} selectable>{teamInvite.code}</Text>
+                        <Text style={styles.rowSub}>
+                          Valid until {new Date(teamInvite.expiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        </Text>
+                      </>
+                    ) : (
+                      <Text style={styles.rowSub}>No active invitation code.</Text>
+                    )}
+                  </View>
+                </View>
+                <View style={sheetStyles.row}>
+                  <CustomButton
+                    title={teamInvite ? 'Regenerate code' : 'Create invite code'}
+                    icon="refresh"
+                    onPress={() => onCreateTeamInvite(selectedTeamId)}
+                    loading={busy === 'team-invite'}
+                    style={{ flex: 1 }}
+                  />
+                  {teamInvite && (
+                    <CustomButton
+                      title="Revoke"
+                      icon="close-circle-outline"
+                      variant="danger"
+                      onPress={() => onRevokeTeamInvite(selectedTeamId, teamInvite.code)}
+                      loading={busy === 'team-invite-revoke'}
+                      style={{ flex: 1 }}
+                    />
+                  )}
+                </View>
+
+                <View style={styles.teamMembersHead}>
+                  <Text style={styles.rowTitle}>Team members</Text>
+                  <CustomButton
+                    title="Add member"
+                    icon="person-add-outline"
+                    variant="outline"
+                    onPress={() => setAssignMemberForTeam(selectedTeamId)}
+                    style={{ flex: 0, minWidth: 118 }}
+                  />
+                </View>
+                {teamMembersError ? (
+                  <Text style={[styles.rowSub, { color: colors.danger }]}>{teamMembersError}</Text>
+                ) : teamMembers.length === 0 ? (
+                  <Text style={styles.rowSub}>No members assigned to this team.</Text>
+                ) : (
+                  teamMembers.map((member) => (
+                    <View key={member.userId} style={styles.member}>
+                      <Avatar name={member.displayName} size={38} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.rowTitle}>{member.displayName}</Text>
+                        <Text style={styles.rowSub}>{member.role === 'admin' ? 'Admin' : 'Member'}</Text>
+                      </View>
+                      <CustomButton
+                        title="Remove"
+                        icon="close"
+                        variant="danger"
+                        onPress={() => onRemoveTeamMember(selectedTeamId, member)}
+                        loading={busy === 'team-member-remove'}
+                        style={{ flex: 0, minWidth: 96 }}
+                      />
+                    </View>
+                  ))
+                )}
+              </View>
+            </>
+          )}
+
           <Text style={styles.sectionTitle}>Team</Text>
           <CustomButton
             title="Open team dashboard"
@@ -445,6 +755,20 @@ export default function CompanyScreen() {
         onSelect={onMemberAction}
         onClose={() => setMemberMenu(null)}
       />
+      <OptionSheet<string>
+        visible={!!assignMemberForTeam}
+        title="Assign a company member"
+        options={(team ?? [])
+          .filter((member) => !teamMembers.some((teamMember) => teamMember.userId === member.userId))
+          .map((member) => member.userId)}
+        labelOf={(userId) => (team ?? []).find((member) => member.userId === userId)?.displayName ?? 'Member'}
+        onSelect={(userId) => {
+          const teamId = assignMemberForTeam;
+          setAssignMemberForTeam(null);
+          if (teamId) onAssignTeamMember(teamId, userId);
+        }}
+        onClose={() => setAssignMemberForTeam(null)}
+      />
     </ScrollView>
   );
 }
@@ -474,6 +798,12 @@ const styles = StyleSheet.create({
   newCode: { alignSelf: 'center', paddingVertical: spacing.sm, marginTop: spacing.xs },
   newCodeText: { fontSize: 13, color: colors.textMuted, textDecorationLine: 'underline' },
   code: { fontSize: 30, fontWeight: '800', letterSpacing: 4, textAlign: 'center', color: colors.text, marginBottom: spacing.xs },
+  codeSmall: { fontSize: 18, fontWeight: '800', letterSpacing: 3, color: colors.text, marginTop: spacing.sm },
+  teamCreateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
+  teamRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm },
+  teamRowSelected: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  teamInviteRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  teamMembersHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, marginTop: spacing.md, marginBottom: spacing.xs },
   member: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md },
   divider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   tip: { ...typography.caption, marginTop: spacing.sm, lineHeight: 17 },
