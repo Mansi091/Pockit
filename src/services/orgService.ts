@@ -4,6 +4,7 @@ import { getCurrentUserId } from '@/database/db';
 import * as repo from '@/database/contactRepository';
 import { emitContactsChanged } from '@/services/dataEvents';
 import { requestSync } from '@/services/syncService';
+import { env, isPockitApiConfigured } from '@/config/env';
 
 /**
  * Companies (organisations) — see supabase/migrations/0005_organizations.sql.
@@ -33,7 +34,132 @@ export interface MemberStats {
   sharedContacts: number;
 }
 
-const LIMITS = { orgName: [2, 80], displayName: [1, 80] } as const;
+export interface CompanyTeam {
+  id: string;
+  name: string;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface CompanyTeamMember {
+  userId: string;
+  displayName: string;
+  role: OrgRole;
+  joinedAt: string;
+}
+
+export interface TeamInvite {
+  code: string;
+  expiresAt: string;
+  teamId?: string;
+  teamName?: string;
+}
+
+export interface TeamJoinResult {
+  company: MyOrganization;
+  team: { id: string; name: string };
+}
+
+/**
+ * Frontend contract for the future Fastify team-management API.
+ * No implementation is connected yet. Do not fall back to Supabase or sample
+ * team data when one of these methods is called.
+ */
+export interface TeamManagementApi {
+  listTeams(): Promise<CompanyTeam[]>;
+  createTeam(name: string): Promise<CompanyTeam>;
+  renameTeam(teamId: string, name: string): Promise<CompanyTeam>;
+  listTeamMembers(teamId: string): Promise<CompanyTeamMember[]>;
+  addTeamMember(teamId: string, userId: string): Promise<void>;
+  removeTeamMember(teamId: string, userId: string): Promise<void>;
+  createTeamInvite(teamId: string): Promise<TeamInvite>;
+  getActiveTeamInvite(teamId: string): Promise<TeamInvite | null>;
+  revokeTeamInvite(teamId: string, code: string): Promise<void>;
+  joinTeam(code: string, displayName: string): Promise<TeamJoinResult>;
+}
+
+export class TeamApiError extends Error {
+  constructor(message: string, readonly status: number | null = null) {
+    super(message);
+  }
+}
+
+async function teamApiRequest<T>(
+  accessToken: string,
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  if (!isPockitApiConfigured) {
+    throw new TeamApiError('Team management API is not configured. The deployment team must provide EXPO_PUBLIC_POCKIT_API_URL.', null);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${env.pockitApiUrl}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        ...init.headers,
+      },
+    });
+  } catch {
+    throw new TeamApiError('Could not reach the team management API. Check your connection and try again.', null);
+  }
+  if (response.status === 404) throw new TeamApiError('Team management endpoint is not available yet.', 404);
+  if (response.status === 401) throw new TeamApiError('Your sign-in session is not valid for team management.', 401);
+  if (response.status === 403) throw new TeamApiError('You are not authorized to manage this team.', 403);
+  if (!response.ok) {
+    let message = 'The team management request failed.';
+    try {
+      const body = await response.json() as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // Keep the generic status-based message.
+    }
+    throw new TeamApiError(message, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return await response.json() as T;
+}
+
+export function createTeamManagementApi(accessToken: string): TeamManagementApi {
+  return {
+    listTeams: () => teamApiRequest<CompanyTeam[]>(accessToken, '/org/teams'),
+    createTeam: (name) => teamApiRequest<CompanyTeam>(accessToken, '/org/teams', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+    renameTeam: (teamId, name) => teamApiRequest<CompanyTeam>(accessToken, `/org/teams/${encodeURIComponent(teamId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+    listTeamMembers: (teamId) => teamApiRequest<CompanyTeamMember[]>(accessToken, `/org/teams/${encodeURIComponent(teamId)}/members`),
+    addTeamMember: (teamId, userId) => teamApiRequest<void>(accessToken, `/org/teams/${encodeURIComponent(teamId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+    removeTeamMember: (teamId, userId) => teamApiRequest<void>(
+      accessToken,
+      `/org/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+    createTeamInvite: (teamId) => teamApiRequest<TeamInvite>(accessToken, `/org/teams/${encodeURIComponent(teamId)}/invites`, {
+      method: 'POST',
+    }),
+    getActiveTeamInvite: (teamId) => teamApiRequest<TeamInvite | null>(accessToken, `/org/teams/${encodeURIComponent(teamId)}/invite`),
+    revokeTeamInvite: (teamId, code) => teamApiRequest<void>(
+      accessToken,
+      `/org/teams/${encodeURIComponent(teamId)}/invites/${encodeURIComponent(normaliseInviteCode(code))}/revoke`,
+      { method: 'POST' },
+    ),
+    joinTeam: (code, displayName) => teamApiRequest<TeamJoinResult>(accessToken, '/org/teams/join', {
+      method: 'POST',
+      body: JSON.stringify({ code: normaliseInviteCode(code), displayName }),
+    }),
+  };
+}
+
+const LIMITS = { orgName: [2, 80], displayName: [1, 80], teamName: [2, 80] } as const;
 
 /** Postgres "relation/function does not exist" → the cloud update (0005) hasn't been run yet. */
 function friendly(error: { message?: string; code?: string } | null): Error {
@@ -56,6 +182,13 @@ export function validateDisplayName(name: string): string | null {
   const n = name.trim().length;
   if (n < LIMITS.displayName[0]) return 'Enter your name as your team should see it.';
   if (n > LIMITS.displayName[1]) return `Keep it under ${LIMITS.displayName[1]} characters.`;
+  return null;
+}
+
+export function validateTeamName(name: string): string | null {
+  const n = name.trim().length;
+  if (n < LIMITS.teamName[0]) return 'Enter a team name.';
+  if (n > LIMITS.teamName[1]) return `Keep the team name under ${LIMITS.teamName[1]} characters.`;
   return null;
 }
 

@@ -13,7 +13,7 @@
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17.2-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
@@ -29,6 +29,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
 
   # One-off: applies migrations as the Pockit OWNER role (never as pockit_api).
   migrate:
@@ -41,12 +44,13 @@ services:
       db: { condition: service_healthy }
     environment:
       DATABASE_OWNER_URL: postgres://pockit_owner:${POCKIT_OWNER_PASSWORD}@db:5432/pockit
+      MIGRATE_UNTIL: ${MIGRATE_UNTIL:-}
     command: ["node", "dist/migrate.js"]
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.4
+    image: quay.io/keycloak/keycloak:26.4.0
     restart: unless-stopped
-    command: ["start"]
+    command: ["start", "--import-realm"]
     depends_on:
       db: { condition: service_healthy }
     environment:
@@ -55,13 +59,33 @@ services:
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
       KC_HOSTNAME: https://${AUTH_DOMAIN:?set in .env}
-      KC_HTTP_ENABLED: "true"           # plain HTTP inside; Caddy does HTTPS
+      KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
       KC_HEALTH_ENABLED: "true"
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?set in .env}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+      # SMTP for email verification and password reset
+      KC_SMTP_HOST: ${SMTP_HOST:-}
+      KC_SMTP_PORT: ${SMTP_PORT:-587}
+      KC_SMTP_FROM: ${SMTP_FROM:-}
+      KC_SMTP_FROM_DISPLAY_NAME: ${SMTP_FROM_DISPLAY_NAME:-Pockit}
+      KC_SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      KC_SMTP_AUTH: ${SMTP_AUTH:-true}
+      KC_SMTP_USER: ${SMTP_USER:-}
+      KC_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"UP\"' <&3"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
 
   api:
     build:
@@ -71,28 +95,30 @@ services:
     restart: unless-stopped
     depends_on:
       db: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
     environment:
       NODE_ENV: production
       PORT: "4000"
       DATABASE_URL: postgres://pockit_api:${POCKIT_API_PASSWORD}@db:5432/pockit
       KEYCLOAK_ISSUER: https://${AUTH_DOMAIN}/realms/${KEYCLOAK_REALM:-pockit}
       KEYCLOAK_CLIENT_IDS: ${KEYCLOAK_CLIENT_IDS:-pockit-app}
+      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/${KEYCLOAK_REALM:-pockit}/protocol/openid-connect/certs}
       ALLOWED_ORIGINS: https://${WEB_DOMAIN:?set in .env}
       UPLOADS_DIR: /var/lib/pockit/uploads
       FILES_SIGNING_SECRET: ${FILES_SIGNING_SECRET:?set in .env (openssl rand -base64 48)}
       PUBLIC_API_URL: https://${API_DOMAIN:?set in .env}
-      # Card reading (website) — the key stays on the server.
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       SCAN_DAILY_LIMIT: ${SCAN_DAILY_LIMIT:-100}
-      # Keycloak service account for suspending users (manage-users only).
       KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-}
       KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-}
     ports:
       - "127.0.0.1:4000:4000"
     volumes:
-      # Card photos live on the server's disk.
       - ${UPLOADS_DIR:-/var/lib/pockit/uploads}:/var/lib/pockit/uploads
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
 
 volumes:
   pg_data:

@@ -203,17 +203,24 @@ export default function AdminPeopleScreen() {
                 const open = isOpen(key);
                 return (
                   <View key={company.orgId} style={styles.company}>
-                    <Pressable onPress={() => toggle(key)} style={styles.companyHead} accessibilityRole="button" accessibilityState={{ expanded: open }}>
-                      <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.textMuted} />
-                      <View style={ui.rowMain}>
-                        <View style={styles.line}>
-                          <Text style={styles.companyName} numberOfLines={1}>{company.name}</Text>
-                          {company.status === 'suspended' && <Badge label="Suspended" tone="bad" />}
+                    <View style={styles.companyHead}>
+                      <Pressable
+                        onPress={() => toggle(key)}
+                        style={{ flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 200, gap: spacing.md }}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: open }}
+                      >
+                        <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.textMuted} />
+                        <View style={ui.rowMain}>
+                          <View style={styles.line}>
+                            <Text style={styles.companyName} numberOfLines={1}>{company.name}</Text>
+                            {company.status === 'suspended' && <Badge label="Suspended" tone="bad" />}
+                          </View>
+                          <Text style={ui.rowSub} numberOfLines={1}>
+                            Manager: {company.adminNames ?? '—'} · created {shortDate(company.createdAt)}
+                          </Text>
                         </View>
-                        <Text style={ui.rowSub} numberOfLines={1}>
-                          Manager: {company.adminNames ?? '—'} · created {shortDate(company.createdAt)}
-                        </Text>
-                      </View>
+                      </Pressable>
                       <View style={ui.stat}><Text style={ui.statValue}>{company.members}</Text><Text style={ui.statLabel}>people</Text></View>
                       <View style={ui.stat}><Text style={ui.statValue}>{company.sharedContacts}</Text><Text style={ui.statLabel}>shared</Text></View>
                       <SmallButton
@@ -221,7 +228,7 @@ export default function AdminPeopleScreen() {
                         icon="open-outline"
                         onPress={() => router.navigate({ pathname: '/admin-companies', params: { company: company.orgId } } as unknown as Href)}
                       />
-                    </Pressable>
+                    </View>
                     {open && (
                       <View style={styles.branch}>
                         {people.length === 0 ? (

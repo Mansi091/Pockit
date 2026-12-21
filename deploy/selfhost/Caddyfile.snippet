@@ -5,17 +5,35 @@
 # Pockit API (Fastify)
 api.pockit.yourcompany.com {
 	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+	}
+	request_body {
+		max_size 12MB
+	}
 	reverse_proxy 127.0.0.1:4000
 }
 
-# Keycloak (sign-in). The admin console is under /admin — restrict it to the
-# office network if possible, e.g.:
-#   @admin path /admin*
-#   handle @admin { @office remote_ip 10.0.0.0/8 192.168.0.0/16
-#                   handle @office { reverse_proxy 127.0.0.1:8080 }
-#                   respond 403 }
+# Keycloak (sign-in). The admin console is restricted to the office network.
+# Replace the IP ranges with your actual office/VPN addresses.
 auth.pockit.yourcompany.com {
 	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+	}
+	request_body {
+		max_size 12MB
+	}
+	@admin path /admin*
+	handle @admin {
+		@office remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+		handle @office {
+			reverse_proxy 127.0.0.1:8080
+		}
+		respond "Forbidden" 403
+	}
 	reverse_proxy 127.0.0.1:8080
 }
 

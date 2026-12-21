@@ -18,6 +18,16 @@ const Env = z.object({
   KEYCLOAK_CLIENT_IDS: z.string().min(1),
   /** Optional: fixed JWKS JSON instead of fetching <issuer>/protocol/openid-connect/certs (tests, air-gapped). */
   KEYCLOAK_JWKS_JSON: z.string().optional(),
+  /**
+   * Optional: where to fetch Keycloak's signing keys, e.g. the internal Docker address
+   * http://keycloak:8080/realms/pockit/protocol/openid-connect/certs — so the API does not
+   * have to reach the public sign-in domain from inside the server. The token's issuer is
+   * still checked against KEYCLOAK_ISSUER. Empty = <KEYCLOAK_ISSUER>/protocol/openid-connect/certs.
+   */
+  KEYCLOAK_JWKS_URL: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().url().regex(/^https?:\/\//i, 'KEYCLOAK_JWKS_URL must start with http:// or https://').optional(),
+  ),
 
   /** Websites allowed to call the API from a browser. Comma-separated. */
   ALLOWED_ORIGINS: z.string().default('http://localhost:8081'),
@@ -51,6 +61,7 @@ export type Config = {
   keycloakIssuer: string;
   keycloakClientIds: string[];
   keycloakJwksJson?: string;
+  keycloakJwksUrl?: string;
   allowedOrigins: string[];
   uploadsDir: string;
   filesSigningSecret: string;
@@ -79,6 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     keycloakIssuer: e.KEYCLOAK_ISSUER.replace(/\/+$/, ''),
     keycloakClientIds: list(e.KEYCLOAK_CLIENT_IDS),
     keycloakJwksJson: e.KEYCLOAK_JWKS_JSON,
+    keycloakJwksUrl: e.KEYCLOAK_JWKS_URL,
     allowedOrigins: list(e.ALLOWED_ORIGINS),
     uploadsDir: e.UPLOADS_DIR,
     filesSigningSecret: e.FILES_SIGNING_SECRET,

@@ -40,10 +40,16 @@ type KeycloakClaims = JWTPayload & {
  *     Supabase users keep their UUID, contacts and photos)
  *  3. otherwise a brand-new Pockit user is created
  */
+/** Where Keycloak's signing keys are fetched: KEYCLOAK_JWKS_URL, or the issuer's standard address. */
+export function jwksUrlFor(config: Pick<Config, 'keycloakIssuer' | 'keycloakJwksUrl'>): string {
+  return config.keycloakJwksUrl ?? `${config.keycloakIssuer}/protocol/openid-connect/certs`;
+}
+
 export function createAuth(config: Config, db: Db) {
+  // Keys may come from an internal address; the issuer check below always uses the public issuer.
   const jwks = config.keycloakJwksJson
     ? createLocalJWKSet(JSON.parse(config.keycloakJwksJson))
-    : createRemoteJWKSet(new URL(`${config.keycloakIssuer}/protocol/openid-connect/certs`));
+    : createRemoteJWKSet(new URL(jwksUrlFor(config)));
 
   // sub → Pockit id, so the database isn't asked on every request.
   const cache = new Map<string, { id: string; until: number }>();

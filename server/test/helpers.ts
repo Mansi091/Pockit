@@ -21,8 +21,10 @@ export type TestEnv = {
   db: Db;
   config: Config;
   uploads: string;
-  /** A signed Keycloak-style access token. */
-  sign(claims: Record<string, unknown>): Promise<string>;
+  /** The public signing key (JWK) matching sign() — e.g. to serve from a stand-in Keycloak. */
+  jwk: Record<string, unknown>;
+  /** A signed Keycloak-style access token (issuer can be overridden to test rejection). */
+  sign(claims: Record<string, unknown>, opts?: { issuer?: string }): Promise<string>;
   /** A new random user's token and Pockit id (created on first call). */
   newUser(): Promise<{ token: string; id: string }>;
   /** Run SQL as the database owner (test setup only). */
@@ -53,10 +55,10 @@ export async function setup(extra: Record<string, string> = {}): Promise<TestEnv
   const ownerClient = new pg.Client({ connectionString: OWNER });
   await ownerClient.connect();
 
-  const sign = (claims: Record<string, unknown>) =>
+  const sign = (claims: Record<string, unknown>, opts: { issuer?: string } = {}) =>
     new SignJWT({ azp: CLIENT, typ: 'Bearer', ...claims })
       .setProtectedHeader({ alg: 'RS256', kid: 'test' })
-      .setIssuer(issuer)
+      .setIssuer(opts.issuer ?? issuer)
       .setIssuedAt()
       .setExpirationTime('5m')
       .sign(privateKey);
@@ -66,6 +68,7 @@ export async function setup(extra: Record<string, string> = {}): Promise<TestEnv
     db,
     config,
     uploads,
+    jwk,
     sign,
     async newUser() {
       const token = await sign({ sub: randomUUID(), email: `${randomUUID().slice(0, 8)}@test.example`, email_verified: true });
