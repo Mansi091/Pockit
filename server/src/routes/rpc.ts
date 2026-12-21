@@ -90,7 +90,11 @@ export function rpcRoutes(app: FastifyInstance, db: Db, requireUser: preHandlerH
       // Like supabase.rpc: functions returning one value (boolean, uuid, void…) give
       // that value; functions returning a table give the list of rows.
       const scalar = res.fields.length === 1 && res.fields[0]!.name === req.params.fn;
-      return reply.send(scalar ? (res.rows[0]?.[req.params.fn] ?? null) : res.rows);
+      // Always JSON, even for a single text value (Fastify would otherwise send a bare
+      // string as text/plain, which the app's JSON parsing cannot read).
+      return reply
+        .type('application/json; charset=utf-8')
+        .send(JSON.stringify(scalar ? (res.rows[0]?.[req.params.fn] ?? null) : res.rows));
     } catch (err) {
       return sendDbError(reply, err, req.log);
     }

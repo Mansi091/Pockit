@@ -6,10 +6,14 @@
 # and the three request roles Pockit's database rules use (same names as on Supabase).
 set -eu
 
-psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres <<SQL
-create role pockit_owner login password '${POCKIT_OWNER_PASSWORD}';
-create role pockit_api   login password '${POCKIT_API_PASSWORD}' noinherit;
-create role keycloak     login password '${KEYCLOAK_DB_PASSWORD}';
+psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres \
+  -v pockit_owner_pw="$POCKIT_OWNER_PASSWORD" \
+  -v pockit_api_pw="$POCKIT_API_PASSWORD" \
+  -v keycloak_pw="$KEYCLOAK_DB_PASSWORD" \
+  <<'SQL'
+create role pockit_owner login password :'pockit_owner_pw';
+create role pockit_api   login password :'pockit_api_pw' noinherit;
+create role keycloak     login password :'keycloak_pw';
 
 -- Request roles. Only a superuser may create a role with BYPASSRLS.
 create role anon          nologin noinherit;
